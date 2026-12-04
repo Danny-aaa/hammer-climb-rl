@@ -15,8 +15,18 @@
 | 步驟 | 內容 | 狀態 |
 |---|---|---|
 | 0 | 可行性小測試：用 BepInEx 模組讀出真遊戲的座標、用程式控制鎚子、試加速 | 完成（[筆記](docs/01-可行性測試.md)） |
-| 1 | 練習場：`pymunk` + `Gymnasium` + `Stable-Baselines3`，原創地形、由易到難 | 未開始 |
+| 1 | 練習場：`pymunk` + `Gymnasium` + `Stable-Baselines3`，原創地形、由易到難 | 進行中（暖身完成，[筆記](docs/02-暖身-CartPole與Pendulum.md)） |
 | 2 | 真遊戲：同一套 Gymnasium 介面，底層換成遊戲模組 | 未開始 |
+
+## 怎麼跑
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python warmup/train.py --env CartPole-v1 --algo ppo --device cpu
+.venv\Scripts\tensorboard --logdir runs
+```
 
 ## 設計重點
 
