@@ -1,0 +1,53 @@
+# ---- 遊戲檔案：絕對不能進 repo ----
+# 遊戲本體與資料夾（萬一被複製進來）
+GettingOverIt_Data/
+MonoBleedingEdge/
+GettingOverIt.exe
+UnityPlayer.dll
+UnityCrashHandler64.exe
+# 遊戲的組件與所有 DLL（模組只放原始碼，不放編譯結果）
+Assembly-CSharp*.dll
+*.dll
+*.exe
+*.pdb
+# 從遊戲資料夾拷出來參考用的東西
+game-refs/
+# BepInEx 本體（使用者自己下載安裝）
+BepInEx/
+doorstop_config.ini
+winhttp.dll
+.doorstop_version
+changelog.txt
+
+# ---- 錄影與大型輸出 ----
+recordings/
+videos/
+*.mp4
+*.mkv
+
+# ---- 訓練輸出 ----
+runs/
+tb_logs/
+checkpoints/
+*.zip
+
+# ---- C# 編譯輸出 ----
+bin/
+obj/
+*.user
+.vs/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.ipynb_checkpoints/
+
+# ---- 系統與編輯器 ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json
