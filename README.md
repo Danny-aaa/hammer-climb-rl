@@ -15,7 +15,7 @@
 | 步驟 | 內容 | 狀態 |
 |---|---|---|
 | 0 | 可行性小測試：用 BepInEx 模組讀出真遊戲的座標、用程式控制鎚子、試加速 | 完成（[筆記](docs/01-可行性測試.md)） |
-| 1 | 練習場：`pymunk` + `Gymnasium` + `Stable-Baselines3`，原創地形、由易到難 | 進行中（暖身完成，[筆記](docs/02-暖身-CartPole與Pendulum.md)） |
+| 1 | 練習場：`pymunk` + `Gymnasium` + `Stable-Baselines3`，原創地形、由易到難 | 進行中（[暖身](docs/02-暖身-CartPole與Pendulum.md)、[練習場本體](docs/03-練習場本體.md)完成，待試玩調手感） |
 | 2 | 真遊戲：同一套 Gymnasium 介面，底層換成遊戲模組 | 未開始 |
 
 ## 怎麼跑
@@ -26,6 +26,8 @@ py -3.12 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python warmup/train.py --env CartPole-v1 --algo ppo --device cpu
 .venv\Scripts\tensorboard --logdir runs
+.venv\Scripts\python -m sandbox.play --level 0     # 自己玩練習場
+.venv\Scripts\python -m sandbox.smoke_test         # 檢查練習場
 ```
 
 ## 設計重點
