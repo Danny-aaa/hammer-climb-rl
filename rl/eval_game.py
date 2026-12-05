@@ -18,7 +18,10 @@ import numpy as np
 import torch
 from stable_baselines3 import PPO
 
+from PIL import Image
+
 from rl.game_env import RealGameEnv, restore_unity_prefs, snapshot_unity_prefs
+from rl.nn_viz import NNPanel, forward
 from rl.video import find_ffmpeg
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +49,7 @@ def main():
     ap.add_argument("--stochastic", action="store_true", help="用訓練時那種帶隨機的動作（預設用確定性的）")
     ap.add_argument("--out", default=None)
     ap.add_argument("--no-dots", action="store_true", help="不要畫探測線的白點")
+    ap.add_argument("--no-nn", action="store_true", help="影片下方不要附神經網路圖")
     args = ap.parse_args()
 
     model_path = Path(args.model)
@@ -69,12 +73,16 @@ def main():
         print(f"開始驗收：{model_path}，{args.seconds:.0f} 秒，正常速度，白點={'開' if dots else '關'}")
         done, n, best = False, 0, info["progress"]
         att = np.zeros(env.N_RAYS)
+        nn_log = []           # 每一步的神經網路數值（第 n 步 = 第 n 張截圖）
         while not done:
             if dots:
                 # 平滑一下，白點才不會每格亂閃
                 att = 0.6 * att + 0.4 * ray_attention(model, obs, env.N_RAYS)
                 env._cmd("ATTN " + " ".join(f"{a:.3f}" for a in att))
             act, _ = model.predict(obs, deterministic=not args.stochastic)
+            if not args.no_nn:
+                layers, value = forward(model, obs)
+                nn_log.append((layers, value, np.clip(act, -1, 1)))
             obs, r, term, trunc, info = env.step(act)
             n += 1
             done = term or trunc
@@ -92,8 +100,20 @@ def main():
     if ff and frames_dir.exists():
         # 同一格畫面裡有兩次決定時，Unity 只會存一張，編號會有缺號；重新連續編號，ffmpeg 才讀得完
         pngs = sorted(frames_dir.glob("*.png"))
+        panel = None
+        if nn_log:
+            panel = NNPanel(model, size=(Image.open(pngs[0]).width, 330))
+            panel.choose_neurons([l for l, v, a in nn_log])
         for i, p in enumerate(pngs):
-            p.rename(frames_dir / f"f{i:06d}.png")
+            if panel is not None:
+                # 檔名就是第幾步；把同一步的神經網路圖接在遊戲畫面下方
+                k = min(int(p.stem), len(nn_log) - 1)
+                layers, value, a = nn_log[k]
+                game = np.asarray(Image.open(p).convert("RGB"))
+                Image.fromarray(np.vstack([game, panel.render(layers, value, a)])).save(frames_dir / f"f{i:06d}.png")
+                p.unlink()
+            else:
+                p.rename(frames_dir / f"f{i:06d}.png")
         # 電腦忙的時候畫面張數會變少；用「實際張數 ÷ 遊戲秒數」當影片的每秒張數，播放才會是正常速度
         fps = max(1.0, len(pngs) / max(info["time"], 1.0))
         print(f"截到 {len(pngs)} 張圖（{n} 次決定），影片每秒 {fps:.1f} 張")
