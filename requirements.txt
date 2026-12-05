@@ -9,5 +9,6 @@ tensorboard==2.22.0
 pymunk==7.4.0
 matplotlib==3.11.2
 imageio==2.38.2
+psutil
 tqdm
 rich
