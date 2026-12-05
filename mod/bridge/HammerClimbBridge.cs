@@ -53,6 +53,16 @@ namespace HammerClimb
         private int nRays = 16;
         private float rayLen = 8f;
 
+        // 周圍小地圖：以身體為中心、mapSize×mapSize 公尺，每格 mapCell 公尺，1＝這格有地形
+        // 鎚頭探測線：從鎚頭往 tipRays 個方向打、長 tipRayLen 公尺
+        // （舊模型不用這些；CONFIG map 1 才會附加在觀察值後面）
+        private bool useMap;
+        private bool useAllLayers;      // CONFIG all_layers 1：偵測地形時包含 Ignore Raycast 等圖層（新模型用）
+        private int playerLayersMask;
+        private float mapSize = 6f, mapCell = 0.5f;
+        private int tipRays = 8;
+        private float tipRayLen = 2f;
+
         private TcpListener listener;
         private TcpClient client;
         private StreamReader reader;
@@ -200,7 +210,11 @@ namespace HammerClimb
             int playerLayers = 0;
             foreach (Collider2D c in pc.transform.root.GetComponentsInChildren<Collider2D>(true))
                 playerLayers |= 1 << c.gameObject.layer;
-            terrainMask = Physics2D.DefaultRaycastLayers & ~playerLayers;
+            playerLayersMask = playerLayers;
+            // 用「所有圖層，扣掉玩家自己的」：有些地形放在 Ignore Raycast 圖層，
+            // 用預設的 DefaultRaycastLayers 會看不到它們（但它們還是會擋住人）
+            terrainMask = ~playerLayers;
+            if (useAllLayers == false) terrainMask = Physics2D.DefaultRaycastLayers & ~playerLayers;
             Log.LogInfo("玩家圖層 mask=" + playerLayers + "，地形 mask=" + terrainMask + "，路線曲線=" + (spline != null));
 
             Screen.SetResolution(winW, winH, FullScreenMode.Windowed);
@@ -281,6 +295,7 @@ namespace HammerClimb
                             break;
                         case "INFO":
                             writer.WriteLine("INFO " + string.Join(",", ObsNames) + " rays=" + nRays + " ray_len=" + rayLen.ToString(Inv)
+                                + " terrain_mask=" + terrainMask + " player_mask=" + playerLayersMask
                                 + " fixed_dt=" + Time.fixedDeltaTime.ToString(Inv) + " spline=" + (spline != null)
                                 + " route_length=" + (spline != null ? spline.Length.ToString(Inv) : "0"));
                             break;
@@ -309,6 +324,16 @@ namespace HammerClimb
                 showDots = val == "1";
                 for (int i = 0; i < attn.Length; i++) attn[i] = 1f;
             }
+            else if (key == "map") useMap = val == "1";
+            else if (key == "all_layers")
+            {
+                useAllLayers = val == "1";
+                terrainMask = useAllLayers ? ~playerLayersMask : Physics2D.DefaultRaycastLayers & ~playerLayersMask;
+            }
+            else if (key == "map_size") mapSize = float.Parse(val, Inv);
+            else if (key == "map_cell") mapCell = float.Parse(val, Inv);
+            else if (key == "tip_rays") tipRays = int.Parse(val, Inv);
+            else if (key == "tip_ray_len") tipRayLen = float.Parse(val, Inv);
             else if (key == "rays") nRays = Math.Min(64, int.Parse(val, Inv));
             else if (key == "ray_len") rayLen = float.Parse(val, Inv);
         }
@@ -404,6 +429,28 @@ namespace HammerClimb
                 Add(sb, hit.collider != null ? hit.distance / rayLen : 1f);
                 rayHit[i] = hit.collider != null;
                 rayEnd[i] = rayHit[i] ? hit.point : b + dir * rayLen;
+            }
+            if (useMap)
+            {
+                // 小地圖：由上往下、由左往右，一格一格看有沒有地形（世界座標對齊，不跟著身體轉）
+                int n = Mathf.RoundToInt(mapSize / mapCell);
+                Vector2 box = new Vector2(mapCell * 0.95f, mapCell * 0.95f);
+                for (int r = 0; r < n; r++)
+                {
+                    float cy = b.y + mapSize / 2f - (r + 0.5f) * mapCell;
+                    for (int c = 0; c < n; c++)
+                    {
+                        float cx = b.x - mapSize / 2f + (c + 0.5f) * mapCell;
+                        Add(sb, Physics2D.OverlapBox(new Vector2(cx, cy), box, 0f, terrainMask) != null ? 1f : 0f);
+                    }
+                }
+                // 鎚頭探測線：鎚頭附近哪裡有東西可以勾
+                for (int i = 0; i < tipRays; i++)
+                {
+                    float a = 2f * Mathf.PI * i / tipRays;
+                    RaycastHit2D hit = Physics2D.Raycast(tip, new Vector2(Mathf.Cos(a), Mathf.Sin(a)), tipRayLen, terrainMask);
+                    Add(sb, hit.collider != null ? hit.distance / tipRayLen : 1f);
+                }
             }
             Physics2D.queriesHitTriggers = oldTrig;
             return sb.ToString();

@@ -33,9 +33,9 @@ def make_env(i, args, run_dir):
     def _f():
         env = RealGameEnv(port=args.base_port + i, steps_per_frame=args.steps_per_frame,
                           episode_seconds=args.episode_seconds, launch_delay=i * 4.0,
-                          reward=GameRewardConfig(fall_penalty=args.fall_penalty),
+                          reward=GameRewardConfig(fall_penalty=args.fall_penalty, energy=args.energy),
                           mid_start_prob=args.mid_start_prob,
-                          archive_path=run_dir / f"archive_{i}.json")
+                          archive_path=run_dir / f"archive_{i}.json", obs_mode=args.obs_mode)
         return Monitor(env)
     return _f
 
@@ -143,6 +143,9 @@ def main():
     p.add_argument("--resume", default=None, help="從這個模型檔接著練")
     p.add_argument("--ent-coef", type=float, default=0.001,
                    help="鼓勵探索的係數；太小 AI 會很快「只做會的」、不再嘗試新動作")
+    p.add_argument("--obs-mode", choices=["rays", "map"], default="rays",
+                   help="rays＝舊的 32 個觀察值；map＝再加 6×6 公尺周圍小地圖與鎚頭探測線（184 個）")
+    p.add_argument("--energy", type=float, default=0.0, help="耗體力扣分：每次決定扣 energy × 動作大小²")
     p.add_argument("--mid-start-prob", type=float, default=0.0,
                    help="每局從「起點庫」（AI 自己到過的遠處）開始的機率；0 = 只從山腳")
     p.add_argument("--lr", type=float, default=3e-4, help="學習率；後期太大會「一次改太多」把學會的東西改壞")

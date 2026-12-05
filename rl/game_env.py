@@ -72,6 +72,7 @@ class GameRewardConfig:
     time_penalty: float = 0.001    # 每次決定扣一點
     fall_penalty: float = 0.3      # 每摔 1 公尺扣幾分（決定：開但小；設 0 關掉）
     fall_threshold: float = 1.0    # 退後小於這個不算摔
+    energy: float = 0.0            # 耗體力：每次決定扣 energy × 動作大小²（讓「一直用力轉圈」變得不划算）
 
 
 class RealGameEnv(gym.Env):
@@ -82,7 +83,7 @@ class RealGameEnv(gym.Env):
                  action_scale=2.0, episode_seconds=180.0, reward: GameRewardConfig | None = None,
                  connect_timeout=240.0, window=(480, 270), launch_delay=0.0,
                  mid_start_prob=0.0, archive_min=40.0, archive_bucket=5.0, archive_top=3,
-                 archive_path=None):
+                 archive_path=None, obs_mode="rays", map_size=6.0, map_cell=0.5, tip_rays=8):
         """
         port            模組的連線埠（每個遊戲一個）
         launch          True：由這個環境自己開遊戲；False：連到已經開好的遊戲
@@ -98,8 +99,14 @@ class RealGameEnv(gym.Env):
         self.episode_seconds = episode_seconds
         self.rcfg = reward or GameRewardConfig()
         self.connect_timeout = connect_timeout
+        # 觀察模式：rays＝舊的（16 個數值＋16 條身體探測線）；
+        # map＝再加上 6×6 公尺周圍小地圖（每 0.5 公尺一格）＋鎚頭 8 條短探測線
+        self.obs_mode = obs_mode
+        self.map_size, self.map_cell, self.tip_rays = map_size, map_cell, tip_rays
+        self.map_n = int(round(map_size / map_cell)) if obs_mode == "map" else 0
+        n_extra = self.map_n ** 2 + (tip_rays if obs_mode == "map" else 0)
         self.action_space = spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
-        self.observation_space = spaces.Box(-np.inf, np.inf, shape=(16 + self.N_RAYS,), dtype=np.float32)
+        self.observation_space = spaces.Box(-np.inf, np.inf, shape=(16 + self.N_RAYS + n_extra,), dtype=np.float32)
         self.launch_delay = launch_delay   # 好幾個遊戲同時開時錯開啟動，避免一起讀檔卡住
 
         # ---- 從中途開始練（Go-Explore 簡化版）----
@@ -121,6 +128,7 @@ class RealGameEnv(gym.Env):
         self.start_kind = "bottom"
         self.start_progress = 0.0
         self._cells_saved_this_ep = set()
+        self._still_steps = 0
 
     # ------------------------------------------------------------ 連線
     def _connect(self):
@@ -144,7 +152,10 @@ class RealGameEnv(gym.Env):
         self.sock = s
         self.f = s.makefile("rb")          # 讀取要有緩衝，不然 readline 會一個位元組一個位元組讀，非常慢
         for k, v in (("frame_skip", self.frame_skip), ("time_scale", self.time_scale),
-                     ("steps_per_frame", self.steps_per_frame), ("rays", self.N_RAYS)):
+                     ("steps_per_frame", self.steps_per_frame), ("rays", self.N_RAYS),
+                     ("map", 1 if self.obs_mode == "map" else 0),
+                     ("all_layers", 1 if self.obs_mode == "map" else 0), ("map_size", self.map_size),
+                     ("map_cell", self.map_cell), ("tip_rays", self.tip_rays)):
             assert self._cmd(f"CONFIG {k} {v}") == "OK"
         self.info_line = self._cmd("INFO")
 
@@ -168,7 +179,7 @@ class RealGameEnv(gym.Env):
         raw = dict(body_x=v[0], body_y=v[1], vx=v[2], vy=v[3], angle=v[4], angvel=v[5],
                    hinge=v[6], hinge_speed=v[7], slider=v[8], slider_speed=v[9],
                    tip_dx=v[10], tip_dy=v[11], touch=v[12], progress=v[13], time=v[14])
-        rays = v[N_BASE:N_BASE + self.N_RAYS]
+        rays = v[N_BASE:]          # 身體探測線（＋小地圖＋鎚頭探測線，如果是 map 模式）
         return raw, rays
 
     def _obs(self, raw, rays):
@@ -194,7 +205,13 @@ class RealGameEnv(gym.Env):
         p = raw["progress"]
         if self.mid_start_prob <= 0 or p < self.archive_min:
             return
-        if math.hypot(raw["vx"], raw["vy"]) > 1.0:      # 只存身體穩定的狀態，不從半空中開始
+        # 只存「連續 0.5 秒都很慢」的狀態。只看一瞬間的速度不夠：跳到最高點時速度也會接近 0，
+        # 之前就因此存了一堆半空中的狀態（載入後 2 秒掉 7 公尺）。
+        if math.hypot(raw["vx"], raw["vy"]) > 0.5:
+            self._still_steps = 0
+            return
+        self._still_steps += 1
+        if self._still_steps < 15:
             return
         cell = int(p // self.archive_bucket)
         if cell in self._cells_saved_this_ep:
@@ -257,20 +274,23 @@ class RealGameEnv(gym.Env):
         self.falls = 0
         self.last_raw = raw
         self._cells_saved_this_ep = set()
+        self._still_steps = 0
         return self._obs(raw, rays), self._info(raw)
 
     def step(self, action):
-        a = np.clip(np.asarray(action, dtype=np.float64), -1, 1) * self.action_scale
+        a_unit = np.clip(np.asarray(action, dtype=np.float64), -1, 1)
+        a = a_unit * self.action_scale
         try:
             raw, rays = self._parse(self._cmd(f"STEP {a[0]:.5f} {a[1]:.5f}"))
         except (OSError, ConnectionError) as e:
             # 遊戲掛了：這局就當作被截斷，下一次 reset 會重連
             print(f"[埠 {self.port}] step 失敗（{e}），這局截斷")
             self._close_conn()
-            return self._obs(self.last_raw, np.ones(self.N_RAYS)), 0.0, False, True, self._info(self.last_raw)
+            filler = np.ones(self.observation_space.shape[0] - 16)
+            return self._obs(self.last_raw, filler), 0.0, False, True, self._info(self.last_raw)
         self.last_raw = raw
         r = self.rcfg
-        reward = -r.time_penalty
+        reward = -r.time_penalty - r.energy * float(np.sum(a_unit ** 2))
         p = raw["progress"]
         if p > self.best:
             reward += r.progress * (p - self.best)
