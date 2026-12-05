@@ -74,6 +74,22 @@ namespace HammerClimb
         private Vector2[] rayEnd = new Vector2[64];
         private bool[] rayHit = new bool[64];
         private float[] attn = new float[64];
+        private Texture2D dotTex;       // 圓點圖（邊緣柔化）
+
+        private static Texture2D MakeDot(int size)
+        {
+            Texture2D t = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            float c = (size - 1) / 2f, r = size / 2f;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float d = Mathf.Sqrt((x - c) * (x - c) + (y - c) * (y - c));
+                    t.SetPixel(x, y, new Color(1f, 1f, 1f, Mathf.Clamp01(r - d)));   // 邊緣 1 像素漸層
+                }
+            t.Apply();
+            t.filterMode = FilterMode.Bilinear;
+            return t;
+        }
         private bool ready;
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -357,6 +373,7 @@ namespace HammerClimb
             if (!Active || !showDots || pc == null || Event.current.type != EventType.Repaint) return;
             Camera cam = Camera.main;
             if (cam == null) return;
+            if (dotTex == null) dotTex = MakeDot(64);
             Color old = GUI.color;
             for (int i = 0; i < nRays; i++)
             {
@@ -364,9 +381,9 @@ namespace HammerClimb
                 if (s.z < 0) continue;
                 float a = attn[i];
                 // 打到地形：白點，越受注意越大越亮；沒打到（6 公尺內是空的）：小小的淡點
-                float size = rayHit[i] ? 4f + 14f * a : 3f;
-                GUI.color = rayHit[i] ? new Color(1f, 1f, 1f, 0.35f + 0.65f * a) : new Color(1f, 1f, 1f, 0.25f);
-                GUI.DrawTexture(new Rect(s.x - size / 2f, Screen.height - s.y - size / 2f, size, size), Texture2D.whiteTexture);
+                float size = rayHit[i] ? 6f + 16f * a : 4f;
+                GUI.color = rayHit[i] ? new Color(1f, 1f, 1f, 0.4f + 0.6f * a) : new Color(1f, 1f, 1f, 0.25f);
+                GUI.DrawTexture(new Rect(s.x - size / 2f, Screen.height - s.y - size / 2f, size, size), dotTex);
             }
             GUI.color = old;
         }
