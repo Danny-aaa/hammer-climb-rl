@@ -39,7 +39,7 @@ class HammerClimbEnv(gym.Env):
 
     def __init__(self, level: int = 0, frame_skip: int = 4, action_scale: float = 0.25,
                  reward: RewardConfig | None = None, physics: PhysicsConfig | None = None,
-                 render_mode: str | None = None):
+                 render_mode: str | None = None, start_jitter: float = 1.0):
         """
         level         關卡編號
         frame_skip    AI 每做一次決定，物理跑幾步
@@ -52,6 +52,7 @@ class HammerClimbEnv(gym.Env):
         self.rcfg = reward or RewardConfig()
         self.pcfg = physics or PhysicsConfig()
         self.render_mode = render_mode
+        self.start_jitter = start_jitter
         self._renderer = None
         self._window = None
 
@@ -89,13 +90,30 @@ class HammerClimbEnv(gym.Env):
 
     def _info(self):
         return dict(height=self.world.height, best=self.best, time=self.world.time,
-                    falls=self.falls, reached_goal=self.world.reached_goal())
+                    falls=self.falls, reached_goal=self.world.reached_goal(),
+                    level=getattr(self, "current_level", self.level_idx))
 
     # ------------------------------------------------------------------
+    def set_curriculum(self, level: int, review_prob: float = 0.0):
+        """課程式學習：之後的每一局用 level 這關；有 review_prob 的機率改玩之前過的關（複習，避免忘記）。"""
+        self.level_idx = level
+        self.review_prob = review_prob
+
+    def _pick_level(self):
+        rp = getattr(self, "review_prob", 0.0)
+        if self.level_idx > 0 and rp > 0 and self.np_random.random() < rp:
+            return int(self.np_random.integers(0, self.level_idx))
+        return self.level_idx
+
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
-        level = (options or {}).get("level", self.level_idx)
-        self.world = HammerWorld(LEVELS[level], self.pcfg)
+        level = (options or {}).get("level", self._pick_level())
+        self.current_level = level
+        # 起點和鎚子方向加一點隨機（start_jitter=0 時完全固定）
+        j = self.start_jitter
+        dx = float(self.np_random.uniform(-0.5, 0.5)) * j
+        arm = 0.3 + float(self.np_random.uniform(-0.6, 0.9)) * j   # 不要讓鎚頭一開始插進地面
+        self.world = HammerWorld(LEVELS[level], self.pcfg, start_dx=dx, arm_angle=arm)
         self.best = 0.0
         self.stable_height = 0.0   # 上一次「站穩」時的高度，用來算摔了多少
         self.falls = 0

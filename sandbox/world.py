@@ -34,9 +34,14 @@ def wrap_angle(a):
 
 
 class HammerWorld:
-    def __init__(self, level: Level, cfg: PhysicsConfig | None = None):
+    def __init__(self, level: Level, cfg: PhysicsConfig | None = None,
+                 start_dx: float = 0.0, arm_angle: float = 0.3):
+        """start_dx：起點往右偏移幾公尺；arm_angle：鎚子一開始的方向（弧度）。
+        這兩個給一點隨機，AI 才不會只背熟一條固定路線。"""
         self.cfg = cfg or PhysicsConfig()
         self.level = level
+        self.start_dx = start_dx
+        self.start_arm_angle = arm_angle
         self.space = pymunk.Space()
         self.space.gravity = (0, self.cfg.gravity)
         self.space.iterations = self.cfg.iterations
@@ -59,6 +64,7 @@ class HammerWorld:
         c = self.cfg
         pfilter = pymunk.ShapeFilter(group=PLAYER_GROUP, categories=CAT_PLAYER)
         sx, sy = self.level.start
+        sx += self.start_dx
         origin = Vec2d(sx, sy + c.pot_bottom + 0.02)   # 身體座標原點＝甕的中間
 
         # --- 身體：甕（平底凸多邊形）+ 上半身（方塊）
@@ -88,7 +94,7 @@ class HammerWorld:
         self.pivot_local = Vec2d(0, c.pivot_y)
         self.arm = pymunk.Body(1.0, 0.5)
         self.arm.position = origin + self.pivot_local
-        self.arm.angle = 0.3                           # 一開始鎚子指向右前方偏上
+        self.arm.angle = self.start_arm_angle          # 預設 0.3：鎚子指向右前方偏上
         self.space.add(self.arm)
         self.space.add(pymunk.PivotJoint(self.body, self.arm, self.pivot_local, (0, 0)))
         self.turn_motor = pymunk.SimpleMotor(self.body, self.arm, 0.0)
