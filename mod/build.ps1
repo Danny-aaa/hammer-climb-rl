@@ -21,6 +21,7 @@ $refs = @(
     "$managed\Assembly-CSharp.dll", "$managed\Rewired_Core.dll",
     "$managed\UnityEngine.dll", "$managed\UnityEngine.CoreModule.dll",
     "$managed\UnityEngine.Physics2DModule.dll", "$managed\UnityEngine.AudioModule.dll",
+    "$managed\UnityEngine.ScreenCaptureModule.dll",
     "$managed\UnityEngine.UI.dll", "$managed\UnityEngine.UIModule.dll", "$managed\Unity.TextMeshPro.dll",
     "$managed\netstandard.dll"
 ) | ForEach-Object { "/reference:$_" }
