@@ -106,6 +106,9 @@ def main():
     p.add_argument("--resume", default=None, help="從這個模型檔接著練")
     p.add_argument("--ent-coef", type=float, default=0.001,
                    help="鼓勵探索的係數；太小 AI 會很快「只做會的」、不再嘗試新動作")
+    p.add_argument("--lr", type=float, default=3e-4, help="學習率；後期太大會「一次改太多」把學會的東西改壞")
+    p.add_argument("--target-kl", type=float, default=None,
+                   help="每次更新最多讓策略改變多少（KL）；超過就提早停止這輪更新，避免崩掉")
     p.add_argument("--reset-std", type=float, default=None,
                    help="接著練時，把動作的隨機程度（標準差）重設成這個值，讓 AI 重新開始嘗試")
     args = p.parse_args()
@@ -123,17 +126,18 @@ def main():
         env = VecNormalize(env, norm_obs=False, norm_reward=True, gamma=0.995)
         if args.resume:
             model = PPO.load(args.resume, env=env, device="cpu", tensorboard_log=str(run_dir),
-                             custom_objects=dict(ent_coef=args.ent_coef))
+                             custom_objects=dict(ent_coef=args.ent_coef, learning_rate=args.lr,
+                                                 lr_schedule=lambda _: args.lr, target_kl=args.target_kl))
             if args.reset_std is not None:
                 with torch.no_grad():
                     model.policy.log_std.fill_(math.log(args.reset_std))
-            print(f"接著練：{args.resume}（ent_coef={model.ent_coef}，"
+            print(f"接著練：{args.resume}（ent_coef={model.ent_coef}，lr={args.lr}，target_kl={model.target_kl}，"
                   f"動作標準差={float(model.policy.log_std.exp().mean()):.2f}）", flush=True)
         else:
             model = PPO(
                 "MlpPolicy", env, device="cpu", seed=args.seed, verbose=0,
                 n_steps=2048, batch_size=512, n_epochs=10, gamma=0.995, gae_lambda=0.95,
-                learning_rate=3e-4, clip_range=0.2, ent_coef=args.ent_coef,
+                learning_rate=args.lr, clip_range=0.2, ent_coef=args.ent_coef, target_kl=args.target_kl,
                 policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256])),
                 tensorboard_log=str(run_dir),
             )
