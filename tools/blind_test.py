@@ -36,7 +36,11 @@ def play(env, model, n, blind, log_obs):
         while not done:
             o = obs.copy()
             if blind:
-                o[16:32] = 1.0
+                o[16:32] = 1.0                      # 身體探測線：什麼都沒看到
+                if o.shape[0] > 32:                 # map 模式：小地圖全空、鎚頭探測線什麼都沒看到
+                    n_map = env.map_n ** 2
+                    o[32:32 + n_map] = 0.0
+                    o[32 + n_map:] = 1.0
             if log_obs and k % 10 == 0:
                 obs_log.append(o.copy())
             act, _ = model.predict(o, deterministic=False)
@@ -60,7 +64,12 @@ def sensitivity(model, obs_log):
         gk, = torch.autograd.grad(mean[:, k].sum(), X, retain_graph=True)
         g += gk.abs()
     imp = (g.mean(0) * X.detach().std(0)).numpy()                     # 敏感度 × 平常變化量
-    per_group = {name: float(imp[idx].sum()) for name, idx in GROUPS.items()}
+    groups = dict(GROUPS)
+    if X.shape[1] > 32:
+        n_extra = X.shape[1] - 32
+        groups["小地圖"] = list(range(32, 32 + n_extra - 8))
+        groups["鎚頭探測線"] = list(range(X.shape[1] - 8, X.shape[1]))
+    per_group = {name: float(imp[idx].sum()) for name, idx in groups.items()}
     tot = sum(per_group.values())
     return {k: round(v / tot, 3) for k, v in per_group.items()}, imp.tolist()
 
@@ -70,10 +79,11 @@ def main():
     ap.add_argument("model")
     ap.add_argument("--episodes", type=int, default=20)
     ap.add_argument("--port", type=int, default=5760)
+    ap.add_argument("--obs-mode", choices=["rays", "map"], default="rays")
     args = ap.parse_args()
 
     model = PPO.load(args.model, device="cpu")
-    env = RealGameEnv(port=args.port, steps_per_frame=128, episode_seconds=180)
+    env = RealGameEnv(port=args.port, steps_per_frame=128, episode_seconds=180, obs_mode=args.obs_mode)
     t0 = time.time()
     try:
         normal, cw_n, obs_log = play(env, model, args.episodes, blind=False, log_obs=True)
