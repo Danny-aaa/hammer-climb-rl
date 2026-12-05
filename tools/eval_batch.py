@@ -29,12 +29,14 @@ def main():
     ap.add_argument("--seconds", type=float, default=180)
     ap.add_argument("--deterministic", action="store_true")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--obs-mode", choices=["rays", "map"], default="rays")
     args = ap.parse_args()
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     spf = 128 if args.mode == "fast" else 0
-    env = RealGameEnv(port=args.port, steps_per_frame=spf, time_scale=1.0, episode_seconds=args.seconds)
+    env = RealGameEnv(port=args.port, steps_per_frame=spf, time_scale=1.0, episode_seconds=args.seconds,
+                      obs_mode=args.obs_mode)
     try:
         for mp in args.models:
             model = PPO.load(mp, device="cpu")

@@ -408,7 +408,10 @@ namespace HammerClimb
                 float tf = spline.GetNearestPointTF(new Vector3(b.x, b.y, pc.tip.position.z));
                 progress = spline.TFToDistance(tf);
             }
-            bool touch = hammerCol != null && hammerCol.IsTouchingLayers(terrainMask);
+            // 「鎚頭有沒有碰到」和身體探測線一律用舊的偵測方式（DefaultRaycastLayers），
+            // 舊模型看到的才會和訓練時一樣；小地圖與鎚頭探測線才用 terrainMask（可含所有圖層）
+            int legacyMask = Physics2D.DefaultRaycastLayers & ~playerLayersMask;
+            bool touch = hammerCol != null && hammerCol.IsTouchingLayers(legacyMask);
 
             StringBuilder sb = new StringBuilder(512);
             sb.Append("OBS");
@@ -425,7 +428,7 @@ namespace HammerClimb
             {
                 float a = 2f * Mathf.PI * i / nRays;
                 Vector2 dir = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
-                RaycastHit2D hit = Physics2D.Raycast(b, dir, rayLen, terrainMask);
+                RaycastHit2D hit = Physics2D.Raycast(b, dir, rayLen, legacyMask);
                 Add(sb, hit.collider != null ? hit.distance / rayLen : 1f);
                 rayHit[i] = hit.collider != null;
                 rayEnd[i] = rayHit[i] ? hit.point : b + dir * rayLen;
