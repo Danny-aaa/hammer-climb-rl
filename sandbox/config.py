@@ -10,6 +10,12 @@ from dataclasses import dataclass
 
 @dataclass
 class PhysicsConfig:
+    def pot_vertices(self):
+        """甕的外形（凸六邊形），逆時針。"""
+        b, bw, mw, by, ow, t = (self.pot_bottom, self.pot_bottom_w / 2, self.pot_belly_w / 2,
+                                self.pot_belly_y, self.pot_mouth_w / 2, self.pot_top)
+        return [(-bw, -b), (bw, -b), (mw, by), (ow, t), (-ow, t), (-mw, by)]
+
     # ---- 世界 ----
     dt: float = 1 / 120          # 一個物理步的時間，和真遊戲一樣每秒 120 步
     gravity: float = -9.81
@@ -17,7 +23,13 @@ class PhysicsConfig:
 
     # ---- 身體（鍋子＋人）----
     body_mass: float = 52.0
-    pot_radius: float = 0.55     # 鍋子
+    # 甕：平底、肚子寬、口稍窄（身體座標原點在甕的中間）
+    pot_bottom: float = 0.55     # 原點到甕底的距離
+    pot_bottom_w: float = 0.70   # 甕底寬（平的）
+    pot_belly_w: float = 1.10    # 甕肚最寬處
+    pot_belly_y: float = -0.10   # 甕肚最寬處的高度
+    pot_mouth_w: float = 0.80    # 甕口寬
+    pot_top: float = 0.25        # 甕口高度
     torso_w: float = 0.45        # 上半身
     torso_h: float = 0.65
     pivot_y: float = 0.85        # 肩膀（鎚子轉軸）在身體座標的高度

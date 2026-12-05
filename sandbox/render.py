@@ -51,7 +51,7 @@ class Renderer:
 
         # 最高紀錄線
         if best_height is not None:
-            y = world.level.start[1] + best_height + world.cfg.pot_radius
+            y = world.level.start[1] + best_height + world.cfg.pot_bottom
             sy = self.to_screen((0, y))[1]
             pygame.draw.line(s, (180, 190, 200), (0, sy), (self.w, sy), 1)
 
@@ -70,14 +70,11 @@ class Renderer:
 
         # 身體
         b = world.body
-        for shape in world.body_shapes:
-            if isinstance(shape, pymunk.Circle):
-                c = self.to_screen(b.local_to_world(shape.offset))
-                pygame.draw.circle(s, POT, c, int(shape.radius * self.ppm))
-            else:
-                pts = [self.to_screen(b.local_to_world(v)) for v in shape.get_vertices()]
-                pygame.draw.polygon(s, TORSO, pts)
-        head_c = self.to_screen(b.local_to_world((0, world.cfg.pot_radius * 0.3 + world.cfg.torso_h + 0.18)))
+        pot_shape, torso_shape = world.body_shapes
+        # 先畫上半身，再畫甕蓋在前面，看起來像坐在甕裡
+        pygame.draw.polygon(s, TORSO, [self.to_screen(b.local_to_world(v)) for v in torso_shape.get_vertices()])
+        pygame.draw.polygon(s, POT, [self.to_screen(b.local_to_world(v)) for v in pot_shape.get_vertices()])
+        head_c = self.to_screen(b.local_to_world((0, world.cfg.pot_top - 0.1 + world.cfg.torso_h + 0.18)))
         pygame.draw.circle(s, TORSO, head_c, int(0.2 * self.ppm))
 
         # 鎚子

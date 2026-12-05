@@ -59,15 +59,17 @@ class HammerWorld:
         c = self.cfg
         pfilter = pymunk.ShapeFilter(group=PLAYER_GROUP, categories=CAT_PLAYER)
         sx, sy = self.level.start
-        origin = Vec2d(sx, sy + c.pot_radius + 0.02)   # 身體座標原點＝鍋子圓心
+        origin = Vec2d(sx, sy + c.pot_bottom + 0.02)   # 身體座標原點＝甕的中間
 
-        # --- 身體：鍋子（圓）+ 上半身（方塊）
-        pot_moment = pymunk.moment_for_circle(c.body_mass * 0.7, 0, c.pot_radius)
-        torso_moment = pymunk.moment_for_box(c.body_mass * 0.3, (c.torso_w, c.torso_h))
+        # --- 身體：甕（平底凸多邊形）+ 上半身（方塊）
+        pot_verts = c.pot_vertices()
+        pot_moment = pymunk.moment_for_poly(c.body_mass * 0.7, pot_verts)
+        torso_cy = c.pot_top - 0.1 + c.torso_h / 2
+        torso_moment = (pymunk.moment_for_box(c.body_mass * 0.3, (c.torso_w, c.torso_h))
+                        + c.body_mass * 0.3 * torso_cy ** 2)
         self.body = pymunk.Body(c.body_mass, pot_moment + torso_moment)
         self.body.position = origin
-        pot = pymunk.Circle(self.body, c.pot_radius)
-        torso_cy = c.pot_radius * 0.3 + c.torso_h / 2
+        pot = pymunk.Poly(self.body, pot_verts)
         tw, th = c.torso_w / 2, c.torso_h / 2
         torso = pymunk.Poly(self.body, [(-tw, torso_cy - th), (tw, torso_cy - th),
                                         (tw, torso_cy + th), (-tw, torso_cy + th)])
@@ -131,8 +133,8 @@ class HammerWorld:
 
     @property
     def height(self) -> float:
-        """身體（鍋底）離起點地面的高度。"""
-        return self.body.position.y - self.cfg.pot_radius - 0.02 - self.level.start[1]
+        """身體（甕底）離起點地面的高度。"""
+        return self.body.position.y - self.cfg.pot_bottom - 0.02 - self.level.start[1]
 
     def head_touching(self) -> bool:
         return any(q.shape in self.terrain_shapes for q in self.space.shape_query(self.head_shape))
