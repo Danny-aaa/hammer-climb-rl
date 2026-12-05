@@ -116,6 +116,7 @@ def main():
 
     model_path = Path(args.model)
     out_dir = Path(args.out_dir) if args.out_dir else ROOT / "recordings" / "game" / model_path.parent.name
+    out_dir = out_dir.resolve()       # 一定要絕對路徑：模組在遊戲裡會把相對路徑當成相對於遊戲資料夾，截圖會不見
     out_dir.mkdir(parents=True, exist_ok=True)
     name = args.name or model_path.stem
     model = PPO.load(model_path, device="cpu")
