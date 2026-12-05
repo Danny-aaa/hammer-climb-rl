@@ -4,7 +4,9 @@
     python -m rl.train_game --run game1 --n-games 4 --hours 2
 
 - 每個遊戲一個連線埠（5600、5601…），由訓練程式自己開、自己關。
-- 只從山腳開始；一局遊戲時間 3 分鐘；進度用遊戲自己的路線進度（公尺）。
+- 一局遊戲時間 3 分鐘；進度用遊戲自己的路線進度（公尺）。
+- --mid-start-prob：部分局從 AI 自己到過的遠處開始（起點庫存在 runs/game/<run>/archive_*.json）。
+- 自動存最好模型：checkpoints/game/<run>/best.zip（用最近 40 局「從山腳開始」的平均最遠判斷）。
 - 訓練曲線：runs/game/<run>/（TensorBoard）；模型：checkpoints/game/<run>/。
 - 結束時（包含按 Ctrl+C）會關掉所有遊戲，並還原 Unity 自己改掉的設定（解析度等）。
 """
@@ -27,22 +29,32 @@ from rl.game_env import GameRewardConfig, RealGameEnv, restore_unity_prefs, snap
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def make_env(i, args):
+def make_env(i, args, run_dir):
     def _f():
         env = RealGameEnv(port=args.base_port + i, steps_per_frame=args.steps_per_frame,
                           episode_seconds=args.episode_seconds, launch_delay=i * 4.0,
-                          reward=GameRewardConfig(fall_penalty=args.fall_penalty))
+                          reward=GameRewardConfig(fall_penalty=args.fall_penalty),
+                          mid_start_prob=args.mid_start_prob,
+                          archive_path=run_dir / f"archive_{i}.json")
         return Monitor(env)
     return _f
 
 
 class GameStats(BaseCallback):
-    """每局結束時記錄：這局最遠進度、摔幾次；有史以來最遠進度。另外寫一份 JSON 讓人隨時看。"""
+    """每局結束時記錄成績，分成「從山腳開始」和「從中途開始」兩種。
 
-    def __init__(self, run_dir, ckpt_dir):
+    - 自動存最好模型：用「最近 best_window 局從山腳開始」的平均最遠當分數（這跟我們的驗收方式一樣：
+      從山腳、帶隨機），超過以前最好的分數就存成 best.zip。不用一局的運氣（那是 record.zip）。
+    - 另外寫 history.json 讓人隨時看。
+    """
+
+    def __init__(self, run_dir, ckpt_dir, best_window=40):
         super().__init__()
         self.run_dir, self.ckpt_dir = run_dir, ckpt_dir
         self.buf = []
+        self.bottom_recent = []
+        self.best_window = best_window
+        self.best_score = -1.0
         self.record = 0.0
         self.history = []
         self.t0 = time.time()
@@ -52,32 +64,57 @@ class GameStats(BaseCallback):
         if self.steps0 is None:
             self.steps0 = self.num_timesteps
         for done, info in zip(self.locals["dones"], self.locals["infos"]):
-            if done:
-                self.buf.append(info)
+            if not done:
+                continue
+            self.buf.append(info)
+            if info.get("start") == "bottom":
+                self.bottom_recent = (self.bottom_recent + [info["best"]])[-self.best_window:]
                 if info["best"] > self.record + 0.5:
                     self.record = info["best"]
                     self.model.save(self.ckpt_dir / "record")
-                    print(f"[新紀錄] {self.num_timesteps:,} 步：路線進度 {self.record:.1f} m", flush=True)
+                    print(f"[新紀錄] {self.num_timesteps:,} 步：從山腳爬到路線進度 {self.record:.1f} m", flush=True)
+                if len(self.bottom_recent) >= self.best_window:
+                    score = float(np.mean(self.bottom_recent))
+                    if score > self.best_score + 0.5:
+                        self.best_score = score
+                        self.model.save(self.ckpt_dir / "best")
+                        p88 = float(np.mean(np.array(self.bottom_recent) >= 88))
+                        (self.ckpt_dir / "best.json").write_text(json.dumps(dict(
+                            steps=self.num_timesteps, score=round(score, 2), p88=round(p88, 3),
+                            window=self.best_window), ensure_ascii=False), encoding="utf-8")
+                        print(f"[最好模型] {self.num_timesteps:,} 步：最近 {self.best_window} 局山腳平均最遠 "
+                              f"{score:.1f} m（到牆腳 {p88:.0%}），存成 best.zip", flush=True)
         return True
 
     def _on_rollout_end(self):
         if not self.buf:
             return
-        best = [i["best"] for i in self.buf]
+        bottom = [i for i in self.buf if i.get("start") == "bottom"]
+        mid = [i for i in self.buf if i.get("start") == "mid"]
         falls = [i["falls"] for i in self.buf]
-        self.logger.record("game/best_progress_mean", float(np.mean(best)))
-        self.logger.record("game/best_progress_max", float(np.max(best)))
-        self.logger.record("game/record", self.record)
-        self.logger.record("game/falls", float(np.mean(falls)))
         mins = (time.time() - self.t0) / 60
         row = dict(steps=self.num_timesteps, minutes=round(mins, 1), episodes=len(self.buf),
-                   best_mean=round(float(np.mean(best)), 2), best_max=round(float(np.max(best)), 2),
-                   record=round(self.record, 2), falls=round(float(np.mean(falls)), 2),
+                   bottom_n=len(bottom), mid_n=len(mid),
+                   bottom_best_mean=round(float(np.mean([i["best"] for i in bottom])), 2) if bottom else None,
+                   mid_gain_mean=round(float(np.mean([i["best"] - i["start_progress"] for i in mid])), 2) if mid else None,
+                   best_max=round(float(np.max([i["best"] for i in self.buf])), 2),
+                   rolling_bottom=round(float(np.mean(self.bottom_recent)), 2) if self.bottom_recent else None,
+                   best_score=round(self.best_score, 2), record=round(self.record, 2),
+                   falls=round(float(np.mean(falls)), 2),
                    fps=round((self.num_timesteps - (self.steps0 or 0)) / max(time.time() - self.t0, 1)))
+        if bottom:
+            self.logger.record("game/bottom_best_mean", row["bottom_best_mean"])
+        if mid:
+            self.logger.record("game/mid_gain_mean", row["mid_gain_mean"])
+        if self.bottom_recent:
+            self.logger.record("game/rolling_bottom", row["rolling_bottom"])
+        self.logger.record("game/record", self.record)
+        self.logger.record("game/falls", row["falls"])
         self.history.append(row)
-        print(f"[進度] {mins:6.1f} 分 {self.num_timesteps:>10,} 步 | {len(self.buf)} 局，平均最遠 {row['best_mean']:.1f} m，"
-              f"這批最遠 {row['best_max']:.1f} m，紀錄 {self.record:.1f} m，平均摔 {row['falls']:.1f} 次，"
-              f"每秒 {row['fps']} 次決定", flush=True)
+        print(f"[進度] {mins:6.1f} 分 {self.num_timesteps:>10,} 步 | 山腳 {len(bottom)} 局平均最遠 "
+              f"{row['bottom_best_mean']}，中途 {len(mid)} 局平均多爬 {row['mid_gain_mean']} m，"
+              f"最近 {len(self.bottom_recent)} 局山腳平均 {row['rolling_bottom']}，最好 {self.best_score:.1f}，"
+              f"紀錄 {self.record:.1f} m，每秒 {row['fps']} 次決定", flush=True)
         (self.run_dir / "history.json").write_text(json.dumps(self.history, ensure_ascii=False, indent=1),
                                                    encoding="utf-8")
         self.buf = []
@@ -106,6 +143,8 @@ def main():
     p.add_argument("--resume", default=None, help="從這個模型檔接著練")
     p.add_argument("--ent-coef", type=float, default=0.001,
                    help="鼓勵探索的係數；太小 AI 會很快「只做會的」、不再嘗試新動作")
+    p.add_argument("--mid-start-prob", type=float, default=0.0,
+                   help="每局從「起點庫」（AI 自己到過的遠處）開始的機率；0 = 只從山腳")
     p.add_argument("--lr", type=float, default=3e-4, help="學習率；後期太大會「一次改太多」把學會的東西改壞")
     p.add_argument("--target-kl", type=float, default=None,
                    help="每次更新最多讓策略改變多少（KL）；超過就提早停止這輪更新，避免崩掉")
@@ -122,7 +161,7 @@ def main():
     prefs = snapshot_unity_prefs()
     env = None
     try:
-        env = SubprocVecEnv([make_env(i, args) for i in range(args.n_games)])
+        env = SubprocVecEnv([make_env(i, args, run_dir) for i in range(args.n_games)])
         env = VecNormalize(env, norm_obs=False, norm_reward=True, gamma=0.995)
         if args.resume:
             model = PPO.load(args.resume, env=env, device="cpu", tensorboard_log=str(run_dir),

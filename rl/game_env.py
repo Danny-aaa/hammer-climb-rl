@@ -9,7 +9,9 @@ B 階段決定（PLAN.md）：
 - 突破這局最高進度才給分；摔落扣分開但小
 """
 
+import json
 import math
+import random
 import socket
 import subprocess
 import time
@@ -25,6 +27,7 @@ GAME_DIR = Path(r"G:\SteamLibrary\steamapps\common\Getting Over It")
 GAME_EXE = GAME_DIR / "GettingOverIt.exe"
 REG_KEY = r"Software\Bennett Foddy\Getting Over It"
 N_BASE = 15          # 模組回傳的基本欄位數（見 HammerClimbBridge.ObsNames）
+BOTTOM_Y = -2.356    # 山腳起點的身體高度（實測），第一局就從中途開始時當高度基準
 
 
 # ---------------------------------------------------------------- 存檔保護：Unity 自己會改的設定
@@ -77,7 +80,9 @@ class RealGameEnv(gym.Env):
 
     def __init__(self, port=5555, launch=True, frame_skip=4, steps_per_frame=64, time_scale=1.0,
                  action_scale=2.0, episode_seconds=180.0, reward: GameRewardConfig | None = None,
-                 connect_timeout=240.0, window=(480, 270), launch_delay=0.0):
+                 connect_timeout=240.0, window=(480, 270), launch_delay=0.0,
+                 mid_start_prob=0.0, archive_min=40.0, archive_bucket=5.0, archive_top=3,
+                 archive_path=None):
         """
         port            模組的連線埠（每個遊戲一個）
         launch          True：由這個環境自己開遊戲；False：連到已經開好的遊戲
@@ -96,10 +101,26 @@ class RealGameEnv(gym.Env):
         self.action_space = spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
         self.observation_space = spaces.Box(-np.inf, np.inf, shape=(16 + self.N_RAYS,), dtype=np.float32)
         self.launch_delay = launch_delay   # 好幾個遊戲同時開時錯開啟動，避免一起讀檔卡住
+
+        # ---- 從中途開始練（Go-Explore 簡化版）----
+        # 每局有 mid_start_prob 的機率不從山腳開始，而是從「起點庫」裡 AI 自己到過的遠處開始。
+        # 起點庫：路線進度超過 archive_min 公尺、身體穩定時，每 archive_bucket 公尺存一個狀態。
+        # 挑起點時從最遠的 archive_top 格裡隨機挑，讓 AI 多練「卡住的地方」。
+        self.mid_start_prob = mid_start_prob
+        self.archive_min, self.archive_bucket, self.archive_top = archive_min, archive_bucket, archive_top
+        self.archive_path = Path(archive_path) if archive_path else None
+        self.archive = {}                  # 格子編號 → [(進度, 狀態 base64), ...]
+        self._archive_added = 0
+        if self.archive_path and self.archive_path.exists():
+            data = json.loads(self.archive_path.read_text(encoding="utf-8"))
+            self.archive = {int(k): [tuple(x) for x in v] for k, v in data.items()}
         self.proc = None
         self.sock = None
         self.f = None
         self.start_y = None
+        self.start_kind = "bottom"
+        self.start_progress = 0.0
+        self._cells_saved_this_ep = set()
 
     # ------------------------------------------------------------ 連線
     def _connect(self):
@@ -165,7 +186,44 @@ class RealGameEnv(gym.Env):
 
     def _info(self, raw):
         return dict(progress=raw["progress"], best=self.best, height=raw["body_y"] - self.start_y,
-                    time=raw["time"], falls=self.falls)
+                    time=raw["time"], falls=self.falls, start=self.start_kind,
+                    start_progress=self.start_progress)
+
+    # ------------------------------------------------------------ 起點庫
+    def _maybe_archive(self, raw):
+        p = raw["progress"]
+        if self.mid_start_prob <= 0 or p < self.archive_min:
+            return
+        if math.hypot(raw["vx"], raw["vy"]) > 1.0:      # 只存身體穩定的狀態，不從半空中開始
+            return
+        cell = int(p // self.archive_bucket)
+        if cell in self._cells_saved_this_ep:
+            return
+        self._cells_saved_this_ep.add(cell)
+        reply = self._cmd("SAVESTATE")
+        if not reply.startswith("STATE "):
+            return
+        lst = self.archive.setdefault(cell, [])
+        item = (round(p, 2), reply[6:])
+        if len(lst) < 10:
+            lst.append(item)
+        else:
+            lst[random.randrange(len(lst))] = item       # 滿了就隨機換掉一個，保持多樣
+        self._archive_added += 1
+        if self.archive_path and self._archive_added % 20 == 0:
+            self.save_archive()
+
+    def save_archive(self):
+        if self.archive_path:
+            self.archive_path.parent.mkdir(parents=True, exist_ok=True)
+            self.archive_path.write_text(json.dumps({str(k): v for k, v in self.archive.items()}), encoding="utf-8")
+
+    def _pick_start(self):
+        """回傳要從哪個狀態開始（base64），或 None 表示從山腳開始。"""
+        if not self.archive or self.mid_start_prob <= 0 or random.random() >= self.mid_start_prob:
+            return None
+        cells = sorted(self.archive)[-self.archive_top:]
+        return random.choice(self.archive[random.choice(cells)])[1]
 
     # ------------------------------------------------------------ Gym 介面
     def reset(self, *, seed=None, options=None):
@@ -174,7 +232,13 @@ class RealGameEnv(gym.Env):
             try:
                 if self.sock is None:
                     self._connect()
-                raw, rays = self._parse(self._cmd("RESET"))
+                state = (options or {}).get("state") or self._pick_start()
+                if state:
+                    raw, rays = self._parse(self._cmd(f"LOADSTATE {state}"))
+                    self.start_kind = "mid"
+                else:
+                    raw, rays = self._parse(self._cmd("RESET"))
+                    self.start_kind = "bottom"
                 break
             except (OSError, ConnectionError, TimeoutError, AssertionError) as e:
                 print(f"[埠 {self.port}] reset 失敗（{e}），重新連線")
@@ -183,12 +247,16 @@ class RealGameEnv(gym.Env):
                     self.proc.kill()     # 第二次還失敗就重開遊戲
         else:
             raise RuntimeError(f"[埠 {self.port}] 重試 3 次還是失敗")
-        self.start_y = raw["body_y"]
+        if self.start_kind == "bottom":
+            self.start_y = raw["body_y"]          # 高度一律相對於山腳
+        elif self.start_y is None:
+            self.start_y = BOTTOM_Y
         self.start_progress = raw["progress"]
         self.best = raw["progress"]
         self.stable_progress = raw["progress"]
         self.falls = 0
         self.last_raw = raw
+        self._cells_saved_this_ep = set()
         return self._obs(raw, rays), self._info(raw)
 
     def step(self, action):
@@ -215,9 +283,11 @@ class RealGameEnv(gym.Env):
                 self.falls += 1
             self.stable_progress = p
         truncated = raw["time"] >= self.episode_seconds
+        self._maybe_archive(raw)
         return self._obs(raw, rays), float(reward), False, truncated, self._info(raw)
 
     def close(self):
+        self.save_archive()
         self._close_conn()
         if self.launch and self.proc is not None and self.proc.poll() is None:
             self.proc.kill()

@@ -14,6 +14,8 @@
 //     CONFIG <key> <value>  frame_skip / steps_per_frame（0=即時）/ time_scale（即時模式用）/ rays / ray_len
 //                           / capture <資料夾|off>（路徑裡的空白用 | 代替）
 //     INFO                  回傳一行說明（觀察值的欄位名稱）
+//     SAVESTATE             回傳「STATE <base64>」：目前狀態（遊戲自己的 SaveState，XML 再轉 base64）
+//     LOADSTATE <base64>    從這個狀態開始一局（像 RESET，回傳觀察值）
 //   遊戲 → Python：每次 RESET / STEP 回一行「OBS v1 v2 ...」，欄位見 ObsNames
 //
 // 用 Windows 內建 C# 5 編譯器編譯，不能用 $"..." 等新語法。
@@ -263,6 +265,15 @@ namespace HammerClimb
                             Configure(p[1], p[2]);
                             writer.WriteLine("OK");
                             break;
+                        case "SAVESTATE":
+                            // 用遊戲自己的 Saviour.Save() 取得目前狀態，序列化成 XML 再轉 base64，一行傳回去
+                            writer.WriteLine("STATE " + SerializeState(saviour.Save()));
+                            break;
+                        case "LOADSTATE":
+                            // 從某個存下來的狀態開始這一局（「從中途開始練」用）
+                            LoadEpisode(DeserializeState(p[1]));
+                            writer.WriteLine(Obs());
+                            return;
                         case "ATTN":
                             for (int i = 1; i < p.Length && i - 1 < attn.Length; i++)
                                 attn[i - 1] = Mathf.Clamp01(float.Parse(p[i], Inv));
@@ -321,6 +332,37 @@ namespace HammerClimb
             episodeStart = Time.time;
             stepCounter = 0;
             ApplySpeed();
+        }
+
+        private void LoadEpisode(SaveState s)
+        {
+            Inject = false;
+            InjectX = InjectY = 0f;
+            saviour.Load(s);
+            Traverse.Create(saviour).Field("willPlayAnimation").SetValue(false);
+            Traverse.Create(pc).Field("pauseInputTimer").SetValue(0f);
+            episodeStart = Time.time;
+            stepCounter = 0;
+            ApplySpeed();
+        }
+
+        private static readonly System.Xml.Serialization.XmlSerializer StateXml =
+            new System.Xml.Serialization.XmlSerializer(typeof(SaveState));
+
+        private static string SerializeState(SaveState s)
+        {
+            using (StringWriter sw = new StringWriter(Inv))
+            {
+                StateXml.Serialize(sw, s);
+                return Convert.ToBase64String(Encoding.UTF8.GetBytes(sw.ToString()));
+            }
+        }
+
+        private static SaveState DeserializeState(string b64)
+        {
+            string xml = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            using (StringReader sr = new StringReader(xml))
+                return (SaveState)StateXml.Deserialize(sr);
         }
 
         // ------------------------------------------------------------------ 觀察值
