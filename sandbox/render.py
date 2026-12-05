@@ -24,14 +24,15 @@ INK2 = (102, 102, 102)
 
 
 class Renderer:
-    def __init__(self, size=(1280, 720), ppm=60.0, surface=None):
+    def __init__(self, size=(1280, 720), ppm=60.0, surface=None, font_size=20):
         self.w, self.h = size
         self.ppm = ppm                       # 每公尺幾個像素
         self.surface = surface or pygame.Surface(size)
         self.cam = None
         pygame.font.init()
-        self.font = _font(20)
-        self.font_big = _font(40)
+        self.font = _font(font_size)
+        self.font_big = _font(font_size * 2)
+        self.line_h = int(font_size * 1.2)
 
     # 世界座標 → 螢幕座標
     def to_screen(self, p):
@@ -94,10 +95,16 @@ class Renderer:
         y = 10
         for line in hud_lines:
             s.blit(self.font.render(line, True, INK), (12, y))
-            y += 24
+            y += self.line_h
         if banner:
-            img = self.font_big.render(banner, True, INK)
-            s.blit(img, (self.w / 2 - img.get_width() / 2, 60))
+            img = self.font_big.render(banner, True, (255, 255, 255))
+            pad = self.line_h // 2
+            box = pygame.Surface((img.get_width() + pad * 2, img.get_height() + pad), pygame.SRCALPHA)
+            box.fill((25, 25, 25, 200))
+            bx = self.w / 2 - box.get_width() / 2
+            by = self.h * 0.22 - box.get_height() / 2
+            s.blit(box, (bx, by))
+            s.blit(img, (bx + pad, by + pad // 2))
         return s
 
     def _grid(self, s):
