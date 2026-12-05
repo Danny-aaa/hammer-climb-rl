@@ -68,6 +68,12 @@ namespace HammerClimb
         private float episodeStart;
         private string captureDir;      // 不是 null 時，每次決定截一張圖（驗收錄影用）
         private int captureIdx;
+
+        // 視覺化：探測線打到的點畫成白點；大小、亮度＝AI 對這個方向的「注意程度」（Python 用 ATTN 傳過來）
+        private bool showDots;
+        private Vector2[] rayEnd = new Vector2[64];
+        private bool[] rayHit = new bool[64];
+        private float[] attn = new float[64];
         private bool ready;
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -241,6 +247,11 @@ namespace HammerClimb
                             Configure(p[1], p[2]);
                             writer.WriteLine("OK");
                             break;
+                        case "ATTN":
+                            for (int i = 1; i < p.Length && i - 1 < attn.Length; i++)
+                                attn[i - 1] = Mathf.Clamp01(float.Parse(p[i], Inv));
+                            writer.WriteLine("OK");
+                            break;
                         case "INFO":
                             writer.WriteLine("INFO " + string.Join(",", ObsNames) + " rays=" + nRays + " ray_len=" + rayLen.ToString(Inv)
                                 + " fixed_dt=" + Time.fixedDeltaTime.ToString(Inv) + " spline=" + (spline != null)
@@ -266,7 +277,12 @@ namespace HammerClimb
                 if (val == "off") captureDir = null;
                 else { captureDir = val.Replace("|", " "); Directory.CreateDirectory(captureDir); captureIdx = 0; }
             }
-            else if (key == "rays") nRays = int.Parse(val, Inv);
+            else if (key == "dots")
+            {
+                showDots = val == "1";
+                for (int i = 0; i < attn.Length; i++) attn[i] = 1f;
+            }
+            else if (key == "rays") nRays = Math.Min(64, int.Parse(val, Inv));
             else if (key == "ray_len") rayLen = float.Parse(val, Inv);
         }
 
@@ -328,9 +344,31 @@ namespace HammerClimb
                 Vector2 dir = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
                 RaycastHit2D hit = Physics2D.Raycast(b, dir, rayLen, terrainMask);
                 Add(sb, hit.collider != null ? hit.distance / rayLen : 1f);
+                rayHit[i] = hit.collider != null;
+                rayEnd[i] = rayHit[i] ? hit.point : b + dir * rayLen;
             }
             Physics2D.queriesHitTriggers = oldTrig;
             return sb.ToString();
+        }
+
+        // ------------------------------------------------------------------ 白點（截圖會一起拍進去）
+        private void OnGUI()
+        {
+            if (!Active || !showDots || pc == null || Event.current.type != EventType.Repaint) return;
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            Color old = GUI.color;
+            for (int i = 0; i < nRays; i++)
+            {
+                Vector3 s = cam.WorldToScreenPoint(new Vector3(rayEnd[i].x, rayEnd[i].y, pc.tip.position.z));
+                if (s.z < 0) continue;
+                float a = attn[i];
+                // 打到地形：白點，越受注意越大越亮；沒打到（6 公尺內是空的）：小小的淡點
+                float size = rayHit[i] ? 4f + 14f * a : 3f;
+                GUI.color = rayHit[i] ? new Color(1f, 1f, 1f, 0.35f + 0.65f * a) : new Color(1f, 1f, 1f, 0.25f);
+                GUI.DrawTexture(new Rect(s.x - size / 2f, Screen.height - s.y - size / 2f, size, size), Texture2D.whiteTexture);
+            }
+            GUI.color = old;
         }
 
         private static void Add(StringBuilder sb, float x)

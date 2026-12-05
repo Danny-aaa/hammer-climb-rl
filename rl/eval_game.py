@@ -14,12 +14,28 @@ import subprocess
 import time
 from pathlib import Path
 
+import numpy as np
+import torch
 from stable_baselines3 import PPO
 
 from rl.game_env import RealGameEnv, restore_unity_prefs, snapshot_unity_prefs
 from rl.video import find_ffmpeg
 
 ROOT = Path(__file__).resolve().parent.parent
+RAY_START = 16          # 觀察值裡探測線從第 16 格開始（見 RealGameEnv._obs）
+
+
+def ray_attention(model, obs, n_rays):
+    """AI 對每一條探測線有多「在意」：把觀察值稍微改一點，動作會變多少（梯度的大小）。
+    這叫 saliency（顯著性）。回傳 0~1，越大代表這個方向對 AI 現在的決定越重要。"""
+    t = torch.tensor(obs[None], dtype=torch.float32, requires_grad=True)
+    mean = model.policy.get_distribution(t).distribution.mean[0]
+    g = torch.zeros(n_rays)
+    for k in range(mean.shape[0]):
+        grad, = torch.autograd.grad(mean[k], t, retain_graph=True)
+        g += grad[0, RAY_START:RAY_START + n_rays].abs()
+    g = g.numpy()
+    return g / (g.max() + 1e-8)
 
 
 def main():
@@ -29,6 +45,7 @@ def main():
     ap.add_argument("--port", type=int, default=5700)
     ap.add_argument("--stochastic", action="store_true", help="用訓練時那種帶隨機的動作（預設用確定性的）")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--no-dots", action="store_true", help="不要畫探測線的白點")
     args = ap.parse_args()
 
     model_path = Path(args.model)
@@ -46,9 +63,17 @@ def main():
         obs, info = env.reset()
         # 路徑裡的空白用 | 代替（模組那邊會換回來）
         assert env._cmd(f"CONFIG capture {str(frames_dir).replace(' ', '|')}") == "OK"
-        print(f"開始驗收：{model_path}，{args.seconds:.0f} 秒，正常速度")
+        dots = not args.no_dots
+        if dots:
+            assert env._cmd("CONFIG dots 1") == "OK"
+        print(f"開始驗收：{model_path}，{args.seconds:.0f} 秒，正常速度，白點={'開' if dots else '關'}")
         done, n, best = False, 0, info["progress"]
+        att = np.zeros(env.N_RAYS)
         while not done:
+            if dots:
+                # 平滑一下，白點才不會每格亂閃
+                att = 0.6 * att + 0.4 * ray_attention(model, obs, env.N_RAYS)
+                env._cmd("ATTN " + " ".join(f"{a:.3f}" for a in att))
             act, _ = model.predict(obs, deterministic=not args.stochastic)
             obs, r, term, trunc, info = env.step(act)
             n += 1
